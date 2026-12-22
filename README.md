@@ -54,6 +54,20 @@ The six photos turned, tilted, blurred, darkened or halved in size (8 variants, 
 
 Sideways and upside-down photos are turned upright and detected again. If the article or batch is missing, `readLabel` reads the photo a second time with a finer detector (about doubles the time for that photo). The remaining CAS misses are small print on tilted, blurred or half-size photos.
 
+### Synthetic labels
+
+`python/chelate_vision/synth_labels.py` draws labels for 9 brands in 3 generic layouts (plain text, no logos, random numbers) and photographs them: bottle curvature, perspective, uneven light, glare, blur, noise, JPEG. Ground truth is exact. Rules were fixed on seed 1; seed 2 was run once afterwards (same OCR output, rules before / after):
+
+| field | before | after |
+|---|---|---|
+| article | 56/60 | 60/60 |
+| batch | 52/60 | 60/60 |
+| expiry | 32/35 | 34/35 |
+| brand | 54/60 | 60/60 |
+| CAS | 51/51 | 51/51 |
+
+This finds rule bugs; it does **not** estimate accuracy on real bottles, because the layouts and number formats come from the same assumptions as the rules.
+
 ## Layout
 
 ```
@@ -91,6 +105,7 @@ npm install --ignore-scripts      # onnxruntime-node's postinstall is not needed
 npm test                          # unit tests incl. real OCR output of the fixtures
 node test/run_ocr.js ../build/js ../fixtures/labels/*.jpg   # full pipeline in Node (wasm)
 node test/eval.js ../build/js     # field accuracy against truth.json
+PYTHONPATH=../python python -m chelate_vision.synth_labels ../build/synth --n 60 --seed 2   # needs numpy, opencv, pillow, Liberation fonts
 node demo/build.mjs               # -> dist/demo (open index.html over http)
 node test/browser_check.cjs /tmp  # headless Chromium: loads the demo, reads all samples
 ```

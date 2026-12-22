@@ -79,7 +79,7 @@ const BRANDS = [
   ['vwr', /\bVWR\b|PROLABO|NORMAPUR|ANALAR|RECTAPUR|\bBDH\b/],
   ['macklin', /MACKLIN/],
   ['alfa', /ALFA\s?AESAR/],
-  ['acros', /\bACROS\b/],
+  ['acros', /\bACROS(?:\b|\s?ORGANICS)/],
   ['thermo', /THERMO|FISHER/],
   ['tci', /\bTCI\b|TOKYO CHEMICAL/],
   ['honeywell', /HONEYWELL|RIEDEL/],
@@ -112,7 +112,7 @@ const RE_MERCK_NODOTS = /^([1-9])(\d{5})(\d{4})$/;
 
 // Formats too loose to accept without knowing the brand. Whole line or after a keyword.
 const BRAND_ART = {
-  alfa: /^([A-Z]?\d{5})(?:\.([A-Z0-9]{2}))?$/,
+  alfa: /^([A-Z]?\d{5}|\d{6})(?:\.([A-Z0-9]{2}))?$/,
   thermo: /^(?:([A-Z]\d{5})(?:\.([A-Z0-9]{2}))?|([A-Z]\/\d{4}\/[A-Z0-9]{2,4})|(\d{9}))$/,
   acros: /^(\d{5}-?\d{4})$/,
   carlroth: /^([A-Z0-9]{4})\.(\d{1,2})$/,
@@ -120,7 +120,7 @@ const BRAND_ART = {
   sigma: /^([A-Z]?\d{4,6})$/,
   cdh: /^(\d{6})$/,
 };
-const KW_ART = /(?:\bPRODUCT\s*(?:CODE|NO|NR|NUMBER|#)|\bPROD\.?\s*(?:CODE|NO|NR)|\bART(?:ICLE|IKEL)?\s?[.\-]*\s?(?:NO|NR|NUMBER)|\bART\.|\bCAT(?:ALOG(?:UE)?)?\.?\s*(?:NO|NR|NUMBER|#)|\bREF\b|\bITEM\s*(?:NO|#)|^CODE\b)\s*[.:#]*\s*/i;
+const KW_ART = /(?:\bPRODUCT\s*(?:CODE|NO|NR|NUMBER|#)|\bPROD\.?\s*(?:CODE|NO|NR)|\bART(?:ICLE|IKEL)?\s?[.\-]*\s?(?:NO|NR|NUMBER)|\bART\.|\bCA[TL1](?:ALOG(?:UE)?)?\.?\s*(?:NO|NR|NUMBER|#)|\bREF\b|\bITEM\s*(?:NO|#)|^CODE\b)\s*[.:#]*\s*/i;
 
 function findArticleByContext(lines, brand) {
   const merckish = brand?.value === 'merck' || lines.some((l) => RE_MERCK_BATCH.test(nfkc(l.text).toUpperCase()));
@@ -217,25 +217,45 @@ function normUnit(u) {
 
 // ---------------------------------------------------------------- neighbours
 
-// Nearest line to the right on the same row, else nearest above/below.
+// Undo a small tilt of the photo, so that "same row" and "same column" mean what they say.
+// The angle is the median over long lines, weighted by length; short boxes are too noisy.
+function deskew(lines) {
+  const a = [];
+  for (const { box } of lines) {
+    if (!box || box.length < 4) continue;
+    const g = boxGeom(box);
+    if (g.w < 4 * g.h) continue;
+    a.push([Math.atan2(box[1][1] - box[0][1] + box[2][1] - box[3][1], box[1][0] - box[0][0] + box[2][0] - box[3][0]), g.w]);
+  }
+  if (a.length < 3) return lines;
+  a.sort((p, q) => p[0] - q[0]);
+  let half = a.reduce((sum, x) => sum + x[1], 0) / 2;
+  const angle = a.find((x) => (half -= x[1]) <= 0)[0];
+  if (Math.abs(angle) < 0.005) return lines;
+  const c = Math.cos(-angle), d = Math.sin(-angle);
+  return lines.map((l) => (l.box ? { ...l, box: l.box.map(([x, y]) => [x * c - y * d, x * d + y * c]) } : l));
+}
+
+// Nearest accepted line to the right on the same row; only if there is none, nearest below/above.
 function neighbour(lines, i, accept) {
   const k = boxGeom(lines[i].box);
-  let best = null;
+  const hk = Math.max(k.h, 8);
+  let row = null, col = null;
   lines.forEach((l, j) => {
     if (j === i || !accept(nfkc(l.text).trim())) return;
     const g = boxGeom(l.box);
-    const hk = Math.max(k.h, 8);
-    let dist = Infinity;
-    if (Math.abs(g.cy - k.cy) < 0.9 * Math.max(hk, g.h) && g.x0 > k.x1 - hk) {
-      dist = Math.max(0, g.x0 - k.x1);
-    } else {
-      const xOverlap = Math.min(g.x1, k.x1 + 2 * hk) - Math.max(g.x0, k.x0 - 2 * hk);
-      const dy = g.cy > k.cy ? g.y0 - k.y1 : k.y0 - g.y1;
-      if (xOverlap > 0 && dy > -hk && dy < 4 * Math.max(hk, g.h)) dist = 1.5 * Math.max(0, dy) + hk;
+    if (Math.abs(g.cy - k.cy) < 0.7 * Math.max(hk, g.h) && g.x0 > k.x1 - hk) {
+      const dist = Math.max(0, g.x0 - k.x1);
+      if (dist < 14 * hk && (!row || dist < row.dist)) row = { j, dist };
+      return;
     }
-    if (dist < 12 * hk && (!best || dist < best.dist)) best = { j, dist };
+    const xOverlap = Math.min(g.x1, k.x1 + 2 * hk) - Math.max(g.x0, k.x0 - 2 * hk);
+    const gap = g.cy > k.cy ? g.y0 - k.y1 : k.y0 - g.y1;
+    if (xOverlap <= 0 || gap <= -hk || gap >= 4 * Math.max(hk, g.h)) return;
+    const dist = Math.max(0, gap) + (g.cy > k.cy ? 0 : hk); // a value is printed below its caption more often than above
+    if (!col || dist < col.dist) col = { j, dist };
   });
-  return best?.j ?? null;
+  return (row || col)?.j ?? null;
 }
 
 // ---------------------------------------------------------------- batch
@@ -248,7 +268,8 @@ const KW_BATCH_ONLY = new RegExp(String.raw`^${BATCH_WORD}(?:\s*\/\s*${BATCH_WOR
 // what may follow the batch on the same line
 const RE_NEXT_FIELD = /[\s,;]+(?=(?:EXP|MFG|MFD|MAN|USE|BEST|RETEST|CAS|QTY|NET|PCODE|DATE)\b)/i;
 const RE_MERCK_BATCH = /(?<![A-Z0-9])([A-Z]\d{7,8})\s?(\d{3})(?![0-9])/;
-const batchish = (s) => /^[A-Z0-9][A-Z0-9\-/ ]{3,20}$/i.test(s) && (s.match(/\d/g) || []).length >= 2 && !/^\d+[.,]\d+$/.test(s);
+const PACK_LIKE = /^\d+(?:[.,]\d+)?\s?(?:MG|G|KG|ML|L|UL|µL|MM)$/i;
+const batchish = (s) => !PACK_LIKE.test(s) && /^[A-Z0-9][A-Z0-9\-/ ]{3,20}$/i.test(s) && (s.match(/\d/g) || []).length >= 2 && !/^\d+[.,]\d+$/.test(s);
 
 function splitMerckBatch(s) {
   const m = RE_MERCK_BATCH.exec(s.toUpperCase());
@@ -279,6 +300,11 @@ function findBatch(lines, brand, exclude) {
       const mb = splitMerckBatch(nfkc(lines[i].text));
       if (mb && !bad(mb.value)) return { ...mb, confidence: isMerck ? 'high' : 'medium', line: i, source: 'merck-pattern' };
     }
+  }
+  // the leading "I" of a Merck batch read as "1": "155090837 038"
+  if (isMerck) for (let i = 0; i < lines.length; i++) {
+    const m = /^(?:LOT\s*[:#]?\s*)?(1\d{8})\s?(\d{3})$/i.exec(nfkc(lines[i].text).trim());
+    if (m) return { value: 'I' + m[1].slice(1), suffix: m[2], raw: m[0], repaired: true, confidence: 'low', line: i, source: 'merck-pattern' };
   }
   // 3) keyword alone ("Batch :", "Lot") -> neighbouring box
   for (let i = 0; i < lines.length; i++) {
@@ -336,8 +362,12 @@ function findExpiry(lines) {
     if (v) return { value: v, kind, confidence: 'high', line: i };
     const short = parseShortDate(t.slice(m.index + m[0].length));
     if (short) return { value: short, kind, confidence: short.length > 7 ? 'low' : 'medium', line: i, two_digit_year: true };
-    const j = neighbour(lines, i, (s) => !!parseDate(s));
-    if (j != null) return { value: parseDate(lines[j].text), kind, confidence: 'medium', line: j };
+    const alone = (s) => parseDate(s) || (/^[\d./\- ]+$/.test(s) ? parseShortDate(s) : null);
+    const j = neighbour(lines, i, (s) => !!alone(s) && !casCheckOk(s));
+    if (j != null) {
+      const text = nfkc(lines[j].text).trim(), full = parseDate(text);
+      return { value: full || alone(text), kind, confidence: full ? 'medium' : 'low', line: j, ...(full ? {} : { two_digit_year: true }) };
+    }
   }
   return null;
 }
@@ -507,6 +537,7 @@ export function extractLabelFields(lines) {
   const src = [];
   lines = (lines || []).filter((l, i) => l && typeof l.text === 'string' && l.text.trim() && src.push(i))
     .map((l) => (l.uprightBox ? { ...l, box: l.uprightBox } : l));
+  lines = deskew(lines);
   let brand = detectBrand(lines);
   const article = findArticle(lines, brand);
   // no brand words read, but the article format is unambiguous

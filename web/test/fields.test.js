@@ -197,3 +197,21 @@ test('sideways photo: layout rules use the upright boxes, line indexes stay the 
   const r = extractLabelFields(lines);
   assert.deepEqual([r.batch.value, r.batch.line], ['11C230505', 1]);
 });
+
+test('caption and value columns on a tilted label: same row wins, pack size is never a batch', () => {
+  const tilt = (x, y, w, h, a = -0.09) => box(x, y, w, h).map(([u, v]) => [u * Math.cos(a) - v * Math.sin(a), u * Math.sin(a) + v * Math.cos(a)]);
+  const lines = [
+    { text: 'MACKLIN', box: tilt(40, 30, 300, 50) }, { text: 'D980502-100g', box: tilt(40, 180, 260, 38) },
+    { text: 'C34316553', box: tilt(460, 230, 200, 38) }, { text: 'Batch:', box: tilt(40, 230, 90, 38) },
+    { text: '04/26', box: tilt(460, 280, 100, 38) }, { text: 'Expiry date:', box: tilt(40, 280, 180, 38) },
+    { text: '100 g', box: tilt(40, 330, 80, 38) }, { text: 'H225 Highly flammable liquid', box: tilt(40, 380, 500, 30) },
+  ];
+  const r = extractLabelFields(lines);
+  assert.deepEqual([r.batch.value, r.expiry.value], ['C34316553', '2026-04']);
+});
+
+test('glued and misread: ACROSORGANICS, Merck batch with I read as 1', () => {
+  assert.equal(extractLabelFields(L('ACROSORGANICS', '220910188', 'Lot:A0432823')).article.value, '220910188');
+  const b = extractLabelFields(L('Merck', '1.60100.0100', '155090837038')).batch;
+  assert.deepEqual([b.value, b.suffix, b.confidence], ['I55090837', '038', 'low']);
+});
