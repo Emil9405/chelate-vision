@@ -17,6 +17,11 @@ export const MODEL_FILES = {
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+const byAspect = (crops) => crops.map((c, i) => [c.width / c.height, i]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+
+// Point in the page turned counter-clockwise by `a` -> point in the original image.
+const unturn = (x, y, a, { width: w, height: h }) => (a === 90 ? [w - 1 - y, x] : a === 180 ? [w - 1 - x, h - 1 - y] : [y, h - 1 - x]);
+
 export class LabelOCR {
   constructor(ort, sessions, charset, options) {
     this.ort = ort;
@@ -89,32 +94,67 @@ export class LabelOCR {
   }
 
   /**
-   * Full OCR. Returns { lines: [{text, score, box}], timings }.
+   * Crop the boxes and turn every line upright. `turn` is the counter-clockwise page rotation
+   * (0/90/180/270) that most of the text asks for, weighted by line length.
+   */
+  async orientCrops(img, boxes) {
+    const tall = [];
+    const crops = boxes.map(({ box }, i) => {
+      const c = cropQuad(img, box);
+      tall[i] = c.height / c.width >= 1.5;
+      return tall[i] ? rot90(c) : c;
+    });
+    if (!this.opt.useCls || !this.s.cls) return { crops, turn: 0 };
+    const votes = { 0: 0, 90: 0, 180: 0, 270: 0 };
+    // batched like PaddleOCR (sorted by aspect ratio)
+    const order = byAspect(crops);
+    const B = this.opt.recBatch;
+    for (let b = 0; b < order.length; b += B) {
+      const idx = order.slice(b, b + B);
+      const { data, dims } = makeClsBatch(idx.map((i) => crops[i]));
+      const out = await this.run(this.s.cls, data, dims);
+      idx.forEach((i, k) => {
+        const p0 = out.data[k * 2], p180 = out.data[k * 2 + 1];
+        const flip = p180 > p0 && p180 > 0.9;
+        const len = Math.min(crops[i].width / crops[i].height, 12);
+        if (len >= 2 && Math.max(p0, p180) > 0.9) votes[(tall[i] ? 90 : 0) + (flip ? 180 : 0)] += len;
+        if (flip) crops[i] = rot180(crops[i]);
+      });
+    }
+    const total = votes[0] + votes[90] + votes[180] + votes[270];
+    const turn = [90, 180, 270].find((a) => votes[a] > 0.6 * total) || 0;
+    return { crops, turn };
+  }
+
+  /**
+   * Full OCR. Returns { lines: [{text, score, box, uprightBox?}], rotation, timings }.
+   * box is in the coordinates of the given image; uprightBox (only if rotation != 0) in the
+   * image turned counter-clockwise by `rotation`, which is what the field rules use.
+   * opt.autoRotate: turn sideways photos upright (default true);
    * opt.textScore: drop lines below this recognition confidence (default 0.5);
    * opt.keepLow: keep low-confidence lines (flagged low:true) for the field extractor.
    */
   async recognize(img, opt = {}) {
     const t0 = now();
-    const boxes = (opt.zoom ?? this.opt.zoom) ? await this.detectZoom(img, opt) : await this.detect(img, opt);
-    const t1 = now();
-    let crops = boxes.map(({ box }) => {
-      const c = cropQuad(img, box);
-      return c.height / c.width >= 1.5 ? rot90(c) : c;
-    });
-    // angle classification, batched like PaddleOCR (sorted by aspect ratio)
-    const order = crops.map((c, i) => [c.width / c.height, i]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
-    const B = this.opt.recBatch;
-    if (this.opt.useCls && this.s.cls) {
-      for (let b = 0; b < order.length; b += B) {
-        const idx = order.slice(b, b + B);
-        const { data, dims } = makeClsBatch(idx.map((i) => crops[i]));
-        const out = await this.run(this.s.cls, data, dims);
-        idx.forEach((i, k) => {
-          const p0 = out.data[k * 2], p180 = out.data[k * 2 + 1];
-          if (p180 > p0 && p180 > 0.9) crops[i] = rot180(crops[i]);
-        });
-      }
+    let clsMs = 0;
+    const page = async (im, o) => {
+      const boxes = (o.zoom ?? this.opt.zoom) ? await this.detectZoom(im, o) : await this.detect(im, o);
+      const tc = now();
+      const r = await this.orientCrops(im, boxes);
+      clsMs += now() - tc;
+      return { boxes, ...r };
+    };
+    let { boxes, crops, turn } = await page(img, opt);
+    // Photo taken sideways or upside down: turn the page and detect again, so that line order
+    // and "value to the right of the keyword" hold, and small print is read as on an upright photo.
+    let rotation = 0;
+    if (turn && (opt.autoRotate ?? true)) {
+      const im = turn === 180 ? rot180(img) : turn === 90 ? rot90(img) : rot180(rot90(img));
+      const again = await page(im, opt);
+      if (again.boxes.length && !again.turn) { rotation = turn; ({ boxes, crops } = again); }
     }
+    const order = byAspect(crops);
+    const B = this.opt.recBatch;
     const t2 = now();
     const results = new Array(crops.length);
     for (let b = 0; b < order.length; b += B) {
@@ -148,8 +188,8 @@ export class LabelOCR {
       if (!r.text) return;
       const low = r.score < minScore;
       if (low && !opt.keepLow) return;
-      lines.push({ text: r.text, score: Number(r.score.toFixed(4)), box, ...(low ? { low: true } : {}) });
+      lines.push({ text: r.text, score: Number(r.score.toFixed(4)), box: rotation ? box.map(([x, y]) => unturn(x, y, rotation, img)) : box, ...(rotation ? { uprightBox: box } : {}), ...(low ? { low: true } : {}) });
     });
-    return { lines, timings: { det: Math.round(t1 - t0), cls: Math.round(t2 - t1), rec: Math.round(t3 - t2), total: Math.round(t3 - t0) } };
+    return { lines, rotation, timings: { det: Math.round(t2 - t0 - clsMs), cls: Math.round(clsMs), rec: Math.round(t3 - t2), total: Math.round(t3 - t0) } };
   }
 }

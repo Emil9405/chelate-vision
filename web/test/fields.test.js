@@ -150,3 +150,68 @@ test('name candidates prefer large repeated lines, skip grades and addresses', (
   assert.ok(!r.names.some((n) => /EMSURE|Made in/.test(n.value)));
   assert.match(r.grade.value, /EMSURE/);
 });
+
+test('invalid CAS does not hide a valid one', () => {
+  assert.equal(extractLabelFields(L('CAS-No: 67-64-7', 'Acetone 67-64-1')).cas.value, '67-64-1');
+});
+
+test('batch: double keyword, expiry on the same line', () => {
+  const batch = (...t) => extractLabelFields(L(...t)).batch?.value;
+  assert.equal(batch('Lot/Batch No.: 21C054017'), '21C054017');
+  assert.equal(batch('Batch No. / Lot No.: AB12345'), 'AB12345');
+  assert.equal(batch('LOT SLBC8318V EXP 2026-05-31'), 'SLBC8318V');
+});
+
+test('expiry: two-digit years after the keyword only, no match inside words', () => {
+  const exp = (t) => extractLabelFields(L(t)).expiry;
+  assert.deepEqual([exp('Exp: 08/25').value, exp('Exp: 08/25').confidence], ['2025-08', 'medium']);
+  assert.deepEqual([exp('EXP 31.08.25').value, exp('EXP 31.08.25').confidence], ['2025-08-31', 'low']);
+  assert.equal(exp('Exp: 05/31/2027').value, '2027-05-31');
+  assert.equal(exp('Exposure limit 12.2020'), null);
+  assert.equal(exp('08/25'), null);
+});
+
+test('article formats that need the brand or a keyword', () => {
+  for (const [lines, want] of [
+    [['Alfa Aesar', 'A10739', 'Lot: 10191234'], 'A10739'],
+    [['Thermo Scientific', 'L13255.22', 'Lot: 10191234'], 'L13255.22'],
+    [['ACROS ORGANICS', 'Code: 124230010', 'Lot: A0345678'], '124230010'],
+    [['Carl Roth', 'Art.-Nr. 3957.1', 'Charge: 123456789'], '3957.1'],
+    [['Central Drug House', 'Product Code: 027650', 'Batch No: 010115'], '027650'],
+    [['SIGMA', '34860-4X2.5L-R'], '34860-4X2.5L-R'],
+    [['Merck KGaA', '1.0O014.2500'], '1.00014.2500'],
+    [['S7651809 924', '8201090250'], '8.20109.0250'],
+  ]) assert.equal(extractLabelFields(L(...lines)).article?.value, want);
+  // bare "Lot" value and plain numbers are not articles
+  assert.equal(extractLabelFields(L('Alfa Aesar', 'Lot', 'A1073')).article, null);
+  assert.equal(extractLabelFields(L('A10739')).article, null);
+});
+
+test('sideways photo: layout rules use the upright boxes, line indexes stay the caller\'s', () => {
+  const lines = [
+    { text: ' ', box: box(0, 0, 1, 1) },
+    { text: '11C230505', box: box(0, 900, 40, 200), uprightBox: box(530, 1470, 260, 55) },
+    { text: '99100', box: box(0, 700, 40, 90), uprightBox: box(150, 900, 140, 40) },
+    { text: 'Batch :', box: box(0, 300, 40, 90), uprightBox: box(380, 1480, 100, 40) },
+  ];
+  const r = extractLabelFields(lines);
+  assert.deepEqual([r.batch.value, r.batch.line], ['11C230505', 1]);
+});
+
+test('caption and value columns on a tilted label: same row wins, pack size is never a batch', () => {
+  const tilt = (x, y, w, h, a = -0.09) => box(x, y, w, h).map(([u, v]) => [u * Math.cos(a) - v * Math.sin(a), u * Math.sin(a) + v * Math.cos(a)]);
+  const lines = [
+    { text: 'MACKLIN', box: tilt(40, 30, 300, 50) }, { text: 'D980502-100g', box: tilt(40, 180, 260, 38) },
+    { text: 'C34316553', box: tilt(460, 230, 200, 38) }, { text: 'Batch:', box: tilt(40, 230, 90, 38) },
+    { text: '04/26', box: tilt(460, 280, 100, 38) }, { text: 'Expiry date:', box: tilt(40, 280, 180, 38) },
+    { text: '100 g', box: tilt(40, 330, 80, 38) }, { text: 'H225 Highly flammable liquid', box: tilt(40, 380, 500, 30) },
+  ];
+  const r = extractLabelFields(lines);
+  assert.deepEqual([r.batch.value, r.expiry.value], ['C34316553', '2026-04']);
+});
+
+test('glued and misread: ACROSORGANICS, Merck batch with I read as 1', () => {
+  assert.equal(extractLabelFields(L('ACROSORGANICS', '220910188', 'Lot:A0432823')).article.value, '220910188');
+  const b = extractLabelFields(L('Merck', '1.60100.0100', '155090837038')).batch;
+  assert.deepEqual([b.value, b.suffix, b.confidence], ['I55090837', '038', 'medium']);
+});

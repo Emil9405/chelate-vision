@@ -48,10 +48,26 @@ export function parseDate(raw) {
   const s = nfkc(raw).toUpperCase().replace(/\s+/g, ' ').trim();
   let m;
   if ((m = /(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s)) && okMonth(+m[2])) return `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
-  if ((m = /(\d{1,2})[./-](\d{1,2})[./-](20\d{2})/.exec(s)) && okMonth(+m[2])) return `${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+  if ((m = /(\d{1,2})[./-](\d{1,2})[./-](20\d{2})/.exec(s))) {
+    if (okMonth(+m[2])) return `${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+    if (okMonth(+m[1]) && +m[2] <= 31) return `${m[3]}-${pad2(m[1])}-${pad2(m[2])}`; // US order, unambiguous here
+  }
   if ((m = /(?<!\d)(\d{1,2})\s?[./-]\s?(20\d{2})(?!\d)/.exec(s)) && okMonth(+m[1])) return `${m[2]}-${pad2(m[1])}`;
   if ((m = /(20\d{2})\s?[./-]\s?(\d{1,2})(?!\d)/.exec(s)) && okMonth(+m[2])) return `${m[1]}-${pad2(m[2])}`;
   if ((m = /([A-ZÄ]{3,4})\s?[/.\- ]?\s?(\d{4}|\d{2})(?!\d)/.exec(s)) && MONTHS[m[1]]) return `${year4(m[2])}-${pad2(MONTHS[m[1]])}`;
+  return null;
+}
+
+// Two-digit years are only trusted right after an expiry keyword: "08/25", "31.08.25".
+function parseShortDate(raw) {
+  const s = nfkc(raw).trim();
+  let m;
+  if ((m = /^[\s:.]*(\d{1,2})[./-](\d{1,2})[./-](\d{2})(?!\d)/.exec(s))) {
+    if (okMonth(+m[2]) && +m[1] >= 1 && +m[1] <= 31) return `20${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+    if (okMonth(+m[1]) && +m[2] <= 31) return `20${m[3]}-${pad2(m[1])}-${pad2(m[2])}`;
+    return null;
+  }
+  if ((m = /^[\s:.]*(\d{1,2})\s?[./-]\s?(\d{2})(?![\d./-])/.exec(s)) && okMonth(+m[1])) return `20${m[2]}-${pad2(m[1])}`;
   return null;
 }
 
@@ -62,11 +78,14 @@ const BRANDS = [
   ['sigma', /SIGMA|ALDRICH|PCODE|FLUKA|SUPELCO|SPRUCE\s?STREET|ST\.?\s?LOUIS|^SOURCE\s?#?\s?[A-Z0-9]{5,}/],
   ['vwr', /\bVWR\b|PROLABO|NORMAPUR|ANALAR|RECTAPUR|\bBDH\b/],
   ['macklin', /MACKLIN/],
-  ['thermo', /THERMO|FISHER|ACROS|ALFA\s?AESAR/],
+  ['alfa', /ALFA\s?AESAR/],
+  ['acros', /\bACROS(?:\b|\s?ORGANICS)/],
+  ['thermo', /THERMO|FISHER/],
   ['tci', /\bTCI\b|TOKYO CHEMICAL/],
   ['honeywell', /HONEYWELL|RIEDEL/],
   ['carlroth', /CARL\s?ROTH|\bROTH\b/],
   ['panreac', /PANREAC|APPLICHEM/],
+  ['cdh', /\bCDH\b|CENTRAL\s?DRUG\s?HOUSE/],
 ];
 
 function detectBrand(lines) {
@@ -85,7 +104,65 @@ function detectBrand(lines) {
 // second separator may be read as a space: "1.05426 1000"
 const RE_MERCK_ART = /(?<![\d.,])([1-9])\s?[.,]\s?(\d{5})(\s?[.,]\s?|\s)(\d{4})(?![\d])/;
 const RE_VWR_ART = /(?<![\d.,])(\d{5})\s?[.,]\s?(\d{3})(?![\d.,])/;
-const RE_CAT_SIZE = /(?<![A-Z0-9])([A-Z]{0,3}\d{3,7})-(\d+(?:[.,]\d+)?)\s?(MG|G|KG|ML|L|UL|ΜL|µL|MCG|EA)(?:-([A-Z0-9]{1,3}))?(?![A-Z0-9])/i;
+const RE_CAT_SIZE = /(?<![A-Z0-9])([A-Z]{0,3}\d{3,7})-((?:\d+X)?\d+(?:[.,]\d+)?)\s?(MG|G|KG|ML|L|UL|ΜL|µL|MCG|EA)(?:-([A-Z0-9]{1,3}))?(?![A-Z0-9])/i;
+
+// OCR letters inside a Merck number ("1.0O014.2500"), and the number with both dots lost
+const RE_MERCK_DIRTY = /(?<![\w.,])([1-9])\s?[.,]\s?([0-9OoDQIl]{5})\s?[.,]\s?([0-9OoDQIl]{4})(?![\w])/;
+const RE_MERCK_NODOTS = /^([1-9])(\d{5})(\d{4})$/;
+
+// Formats too loose to accept without knowing the brand. Whole line or after a keyword.
+const BRAND_ART = {
+  alfa: /^([A-Z]?\d{5}|\d{6})(?:\.([A-Z0-9]{2}))?$/,
+  thermo: /^(?:([A-Z]\d{5})(?:\.([A-Z0-9]{2}))?|([A-Z]\/\d{4}\/[A-Z0-9]{2,4})|(\d{9}))$/,
+  acros: /^(\d{5}-?\d{4})$/,
+  carlroth: /^([A-Z0-9]{4})\.(\d{1,2})$/,
+  tci: /^([A-Z]\d{4})$/,
+  sigma: /^([A-Z]?\d{4,6})$/,
+  cdh: /^(\d{6})$/,
+};
+const KW_ART = /(?:\bPRODUCT\s*(?:CODE|NO|NR|NUMBER|#)|\bPROD\.?\s*(?:CODE|NO|NR)|\bART(?:ICLE|IKEL)?\s?[.\-]*\s?(?:NO|NR|NUMBER)|\bART\.|\bCA[TL1](?:ALOG(?:UE)?)?\.?\s*(?:NO|NR|NUMBER|#)|\bREF\b|\bITEM\s*(?:NO|#)|^CODE\b)\s*[.:#]*\s*/i;
+
+function findArticleByContext(lines, brand) {
+  const merckish = brand?.value === 'merck' || lines.some((l) => RE_MERCK_BATCH.test(nfkc(l.text).toUpperCase()));
+  if (merckish) for (let i = 0; i < lines.length; i++) {
+    const t = nfkc(lines[i].text).trim();
+    const dirty = RE_MERCK_DIRTY.exec(t);
+    const m = dirty || RE_MERCK_NODOTS.exec(t);
+    if (!m) continue;
+    const cat = digitize(m[2]), pack = digitize(m[3]);
+    return { value: `${m[1]}.${cat}.${pack}`, raw: m[0], repaired: true, format: 'merck', catalog: m[1] + cat, pack_code: pack, line: i, confidence: 'medium' };
+  }
+  const token = (s) => {
+    const v = s.trim().split(/\s/)[0].replace(/[.,;:]+$/, '').toUpperCase();
+    return /^[A-Z0-9][A-Z0-9./-]{3,15}$/.test(v) && (v.match(/\d/g) || []).length >= 3 && !parseDate(v) && !/^\d{2,7}-\d{2}-\d$/.test(v) ? v : null;
+  };
+  const re = BRAND_ART[brand?.value];
+  const make = (v, line, confidence, source) => {
+    const m = re?.exec(v);
+    const catalog = m ? m.slice(1).find(Boolean) : v;
+    return { value: v, format: m ? brand.value : 'keyword', catalog, pack_code: (m && m[2]) || null, line, confidence, source };
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const t = nfkc(lines[i].text).trim();
+    const m = KW_ART.exec(t);
+    if (!m) continue;
+    const rest = t.slice(m.index + m[0].length);
+    if (rest.trim()) {
+      const v = token(rest);
+      if (v) return make(v, i, 'medium', 'keyword');
+      continue;
+    }
+    const j = neighbour(lines, i, (s) => !!token(s) && !KW_BATCH.test(s));
+    if (j != null) return make(token(nfkc(lines[j].text)), j, 'low', 'keyword-neighbour');
+  }
+  if (re) for (let i = 0; i < lines.length; i++) {
+    const v = nfkc(lines[i].text).trim().toUpperCase();
+    if (/^(?:19|20)\d{2}$/.test(v) || !re.test(v)) continue;
+    if (KW_BATCH_ONLY.test(nfkc(lines[i - 1]?.text || '').trim())) continue; // the value of a bare "Lot"
+    return make(v, i, 'low', 'brand-pattern');
+  }
+  return null;
+}
 
 function findArticle(lines, brand) {
   const found = [];
@@ -102,7 +179,7 @@ function findArticle(lines, brand) {
       const unit = m[3].replace(/^[Μµ]/i, 'U').toUpperCase();
       found.push({
         value: m[0].replace(/\s+/g, ''), format: 'cat-size', catalog: m[1].toUpperCase(),
-        size: { value: Number(m[2].replace(',', '.')), unit: normUnit(unit) }, grade_suffix: m[4] || null,
+        size: packSize(m[2], unit), grade_suffix: m[4] || null,
         line: i, rank: 3,
       });
     }
@@ -117,10 +194,21 @@ function findArticle(lines, brand) {
   const want = { merck: 'merck', sigma: 'cat-size', macklin: 'cat-size', vwr: 'vwr' }[brand?.value];
   found.sort((a, b) => (b.format === want) - (a.format === want) || b.rank - a.rank);
   const a = found[0];
-  if (!a || a.rank === 0) return a ? { ...a, confidence: 'low' } : null;
+  if (!a || a.rank === 0) {
+    const c = findArticleByContext(lines, brand);
+    if (c) return c;
+    if (!a) return null;
+    delete a.rank;
+    return { ...a, confidence: 'low' };
+  }
   const confidence = (!want || a.format === want) && !a.separator_guessed ? 'high' : 'medium';
   delete a.rank;
   return { ...a, confidence };
+}
+
+function packSize(raw, unit) {
+  const m = /^(?:(\d+)X)?(.+)$/i.exec(raw);
+  return { value: Number(m[2].replace(',', '.')), unit: normUnit(unit), ...(m[1] ? { count: Number(m[1]) } : {}) };
 }
 
 function normUnit(u) {
@@ -129,34 +217,59 @@ function normUnit(u) {
 
 // ---------------------------------------------------------------- neighbours
 
-// Nearest line to the right on the same row, else nearest above/below.
+// Undo a small tilt of the photo, so that "same row" and "same column" mean what they say.
+// The angle is the median over long lines, weighted by length; short boxes are too noisy.
+function deskew(lines) {
+  const a = [];
+  for (const { box } of lines) {
+    if (!box || box.length < 4) continue;
+    const g = boxGeom(box);
+    if (g.w < 4 * g.h) continue;
+    a.push([Math.atan2(box[1][1] - box[0][1] + box[2][1] - box[3][1], box[1][0] - box[0][0] + box[2][0] - box[3][0]), g.w]);
+  }
+  if (a.length < 3) return lines;
+  a.sort((p, q) => p[0] - q[0]);
+  let half = a.reduce((sum, x) => sum + x[1], 0) / 2;
+  const angle = a.find((x) => (half -= x[1]) <= 0)[0];
+  if (Math.abs(angle) < 0.005) return lines;
+  const c = Math.cos(-angle), d = Math.sin(-angle);
+  return lines.map((l) => (l.box ? { ...l, box: l.box.map(([x, y]) => [x * c - y * d, x * d + y * c]) } : l));
+}
+
+// Nearest accepted line to the right on the same row; only if there is none, nearest below/above.
 function neighbour(lines, i, accept) {
   const k = boxGeom(lines[i].box);
-  let best = null;
+  const hk = Math.max(k.h, 8);
+  let row = null, col = null;
   lines.forEach((l, j) => {
     if (j === i || !accept(nfkc(l.text).trim())) return;
     const g = boxGeom(l.box);
-    const hk = Math.max(k.h, 8);
-    let dist = Infinity;
-    if (Math.abs(g.cy - k.cy) < 0.9 * Math.max(hk, g.h) && g.x0 > k.x1 - hk) {
-      dist = Math.max(0, g.x0 - k.x1);
-    } else {
-      const xOverlap = Math.min(g.x1, k.x1 + 2 * hk) - Math.max(g.x0, k.x0 - 2 * hk);
-      const dy = g.cy > k.cy ? g.y0 - k.y1 : k.y0 - g.y1;
-      if (xOverlap > 0 && dy > -hk && dy < 4 * Math.max(hk, g.h)) dist = 1.5 * Math.max(0, dy) + hk;
+    if (Math.abs(g.cy - k.cy) < 0.7 * Math.max(hk, g.h) && g.x0 > k.x1 - hk) {
+      const dist = Math.max(0, g.x0 - k.x1);
+      if (dist < 14 * hk && (!row || dist < row.dist)) row = { j, dist };
+      return;
     }
-    if (dist < 12 * hk && (!best || dist < best.dist)) best = { j, dist };
+    const xOverlap = Math.min(g.x1, k.x1 + 2 * hk) - Math.max(g.x0, k.x0 - 2 * hk);
+    const gap = g.cy > k.cy ? g.y0 - k.y1 : k.y0 - g.y1;
+    if (xOverlap <= 0 || gap <= -hk || gap >= 4 * Math.max(hk, g.h)) return;
+    const dist = Math.max(0, gap) + (g.cy > k.cy ? 0 : hk); // a value is printed below its caption more often than above
+    if (!col || dist < col.dist) col = { j, dist };
   });
-  return best?.j ?? null;
+  return (row || col)?.j ?? null;
 }
 
 // ---------------------------------------------------------------- batch
 
-const KW_BATCH = /(?:\bLOT|\bBATCH|\bCHARGE|\bCH\.?-?B\.?|\bLOTE)\s*(?:NO\.?|NR\.?|NUMBER)?\s*[#:.№]{0,3}\s*/i;
+const BATCH_WORD = String.raw`(?:LOT|BATCH|CHARGE|CH\.?-?B\.?|LOTE)\s*(?:NO\.?|NR\.?|NUMBER)?`;
+// one keyword or a pair: "Lot", "Batch No.:", "Lot/Batch No.", "Batch No. / Lot No.:"
+const KW_BATCH = new RegExp(String.raw`\b${BATCH_WORD}(?:\s*\/\s*${BATCH_WORD})?\s*[#:.№]{0,3}\s*`, 'i');
 const KW_SOURCE = /\bSOURCE\s*[#:.№]{0,3}\s*/i;
-const KW_BATCH_ONLY = /^(?:LOT|BATCH|CHARGE|CH\.?-?B\.?|LOTE)\s*(?:NO\.?|NR\.?|NUMBER)?\s*[#:.№]{0,3}\s*$/i;
+const KW_BATCH_ONLY = new RegExp(String.raw`^${BATCH_WORD}(?:\s*\/\s*${BATCH_WORD})?\s*[#:.№]{0,3}\s*$`, 'i');
+// what may follow the batch on the same line
+const RE_NEXT_FIELD = /[\s,;]+(?=(?:EXP|MFG|MFD|MAN|USE|BEST|RETEST|CAS|QTY|NET|PCODE|DATE)\b)/i;
 const RE_MERCK_BATCH = /(?<![A-Z0-9])([A-Z]\d{7,8})\s?(\d{3})(?![0-9])/;
-const batchish = (s) => /^[A-Z0-9][A-Z0-9\-/ ]{3,20}$/i.test(s) && (s.match(/\d/g) || []).length >= 2 && !/^\d+[.,]\d+$/.test(s);
+const PACK_LIKE = /^\d+(?:[.,]\d+)?\s?(?:MG|G|KG|ML|L|UL|µL|MM)$/i;
+const batchish = (s) => !PACK_LIKE.test(s) && /^[A-Z0-9][A-Z0-9\-/ ]{3,20}$/i.test(s) && (s.match(/\d/g) || []).length >= 2 && !/^\d+[.,]\d+$/.test(s);
 
 function splitMerckBatch(s) {
   const m = RE_MERCK_BATCH.exec(s.toUpperCase());
@@ -172,7 +285,7 @@ function findBatch(lines, brand, exclude) {
     const t = nfkc(lines[i].text).trim();
     const m = kw.exec(t);
     if (!m) continue;
-    const rest = t.slice(m.index + m[0].length).trim().split(/\s{2,}|\s(?=[A-Z][a-z])/)[0];
+    const rest = t.slice(m.index + m[0].length).trim().split(RE_NEXT_FIELD)[0].split(/\s{2,}|\s(?=[A-Z][a-z])/)[0];
     const v = rest.replace(/\s+/g, ' ').toUpperCase();
     if (v && batchish(v) && !bad(v)) {
       const mb = isMerck ? splitMerckBatch(v) : null;
@@ -187,6 +300,11 @@ function findBatch(lines, brand, exclude) {
       const mb = splitMerckBatch(nfkc(lines[i].text));
       if (mb && !bad(mb.value)) return { ...mb, confidence: isMerck ? 'high' : 'medium', line: i, source: 'merck-pattern' };
     }
+  }
+  // the leading "I" of a Merck batch read as "1": "155090837 038"
+  if (isMerck) for (let i = 0; i < lines.length; i++) {
+    const m = /^(?:LOT\s*[:#]?\s*)?(1\d{8})\s?(\d{3})$/i.exec(nfkc(lines[i].text).trim());
+    if (m) return { value: 'I' + m[1].slice(1), suffix: m[2], raw: m[0], repaired: true, confidence: 'medium', line: i, source: 'merck-pattern' };
   }
   // 3) keyword alone ("Batch :", "Lot") -> neighbouring box
   for (let i = 0; i < lines.length; i++) {
@@ -208,7 +326,9 @@ const RE_CAS_KW = /CAS(?:[-\s]?(?:NO|NR|RN|NUMBER|#))?\.?\s*[:#.]?\s*([0-9A-Za-z
 const RE_CAS_BARE = /(?<![\d\-+.])(\d{2,7})-(\d{2})-(\d)(?![\d\-.])/g;
 
 function findCas(lines) {
-  // keyword first, with OCR repair; then any bare pattern that passes the checksum
+  // keyword first, with OCR repair; then any bare pattern that passes the checksum;
+  // an unrepairable one is reported only if nothing valid is found
+  let invalid = null;
   for (let i = 0; i < lines.length; i++) {
     const t = nfkc(lines[i].text);
     const m = RE_CAS_KW.exec(t);
@@ -217,7 +337,7 @@ function findCas(lines) {
     const fixed = `${digitize(m[1])}-${digitize(m[2])}-${digitize(m[3])}`;
     if (casCheckOk(raw)) return { value: raw, confidence: 'high', line: i, repaired: false };
     if (casCheckOk(fixed)) return { value: fixed, raw, confidence: 'medium', line: i, repaired: true };
-    return { value: null, raw, confidence: 'low', line: i, repaired: false, invalid: true };
+    invalid ||= { value: null, raw, confidence: 'low', line: i, repaired: false, invalid: true };
   }
   for (let i = 0; i < lines.length; i++) {
     for (const m of nfkc(lines[i].text).matchAll(RE_CAS_BARE)) {
@@ -225,12 +345,12 @@ function findCas(lines) {
       if (casCheckOk(v)) return { value: v, confidence: 'medium', line: i, repaired: false };
     }
   }
-  return null;
+  return invalid;
 }
 
 // ---------------------------------------------------------------- expiry, pcode, pack, grade
 
-const KW_EXP = /(EXP(?:IRY|IRATION)?\.?(?:\s*DATE)?|USE\s*(?:BY|BEFORE)|BEST\s*BEFORE|GUARANTEED\s*UNTIL|VALID\s*UNTIL|RETEST(?:\s*DATE)?|VERW(?:ENDBAR)?\.?\s*BIS|HALTBAR\s*BIS|SHELF\s*LIFE)/i;
+const KW_EXP = /(\bEXP(?:IRY|IRATION|IRES)?\.?(?:\s*DATE)?(?:(?![A-Z])|(?=(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[\s./\-\d]))|USE\s*(?:BY|BEFORE)|BEST\s*BEFORE|GUARANTEED\s*UNTIL|VALID\s*UNTIL|RETEST(?:\s*DATE)?|VERW(?:ENDBAR)?\.?\s*BIS|HALTBAR\s*BIS|SHELF\s*LIFE)/i;
 
 function findExpiry(lines) {
   for (let i = 0; i < lines.length; i++) {
@@ -240,8 +360,14 @@ function findExpiry(lines) {
     const kind = /RETEST/i.test(m[1]) ? 'retest' : 'expiry';
     const v = parseDate(t.slice(m.index + m[0].length));
     if (v) return { value: v, kind, confidence: 'high', line: i };
-    const j = neighbour(lines, i, (s) => !!parseDate(s));
-    if (j != null) return { value: parseDate(lines[j].text), kind, confidence: 'medium', line: j };
+    const short = parseShortDate(t.slice(m.index + m[0].length));
+    if (short) return { value: short, kind, confidence: short.length > 7 ? 'low' : 'medium', line: i, two_digit_year: true };
+    const alone = (s) => parseDate(s) || (/^[\d./\- ]+$/.test(s) ? parseShortDate(s) : null);
+    const j = neighbour(lines, i, (s) => !!alone(s) && !casCheckOk(s));
+    if (j != null) {
+      const text = nfkc(lines[j].text).trim(), full = parseDate(text);
+      return { value: full || alone(text), kind, confidence: full ? 'medium' : 'low', line: j, ...(full ? {} : { two_digit_year: true }) };
+    }
   }
   return null;
 }
@@ -406,7 +532,12 @@ function nameCandidates(lines, used, articleLine) {
 // ---------------------------------------------------------------- main
 
 export function extractLabelFields(lines) {
-  lines = (lines || []).filter((l) => l && typeof l.text === 'string' && l.text.trim());
+  // Drop blanks but keep `line` pointing into the caller's array; for a photo taken
+  // sideways OCR also gives the boxes in the upright frame, and layout rules need those.
+  const src = [];
+  lines = (lines || []).filter((l, i) => l && typeof l.text === 'string' && l.text.trim() && src.push(i))
+    .map((l) => (l.uprightBox ? { ...l, box: l.uprightBox } : l));
+  lines = deskew(lines);
   let brand = detectBrand(lines);
   const article = findArticle(lines, brand);
   // no brand words read, but the article format is unambiguous
@@ -423,5 +554,8 @@ export function extractLabelFields(lines) {
   const mw = findMw(lines);
   const used = new Set([article, batch, cas, expiry, pcode, formula, mw].filter(Boolean).map((f) => f.line));
   const names = nameCandidates(lines, used, article?.line);
-  return { brand, article, batch, cas, expiry, pcode, pack, grade, purity, formula, mw, names };
+  const res = { brand, article, batch, cas, expiry, pcode, pack, grade, purity, formula, mw, names };
+  const fix = (f) => (f && f.line != null ? { ...f, line: src[f.line] } : f);
+  for (const k of Object.keys(res)) res[k] = Array.isArray(res[k]) ? res[k].map(fix) : fix(res[k]);
+  return res;
 }
