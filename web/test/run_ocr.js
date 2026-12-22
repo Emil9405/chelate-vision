@@ -5,7 +5,7 @@ import { join, basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import jpeg from 'jpeg-js';
 import * as ort from 'onnxruntime-web';
-import { LabelOCR } from '../src/ocr.js';
+import { LabelOCR, readLabel } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MODELS = join(here, '../../models');
@@ -25,7 +25,7 @@ mkdirSync(out, { recursive: true });
 const ocr = await LabelOCR.create({ ort, detLimit: limit, zoom, load: async (f) => readFileSync(join(MODELS, f)) });
 for (const p of args) {
   const img = jpeg.decode(readFileSync(p), { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 1024 });
-  const { lines, timings } = await ocr.recognize({ data: img.data, width: img.width, height: img.height }, { boxThresh });
-  writeFileSync(join(out, basename(p).replace(/\.\w+$/, '.json')), JSON.stringify({ image: basename(p), timings, lines }, null, 1));
-  console.log(basename(p).padEnd(28), JSON.stringify(timings), lines.length, 'lines');
+  const { lines, timings, rotation, retried } = await readLabel(ocr, { data: img.data, width: img.width, height: img.height }, { boxThresh });
+  writeFileSync(join(out, basename(p).replace(/\.\w+$/, '.json')), JSON.stringify({ image: basename(p), timings, rotation, retried, lines }, null, 1));
+  console.log(basename(p).padEnd(28), JSON.stringify(timings), lines.length, 'lines', rotation ? `turned ${rotation}` : '', retried ? 'retried' : '');
 }

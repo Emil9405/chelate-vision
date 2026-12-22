@@ -14,7 +14,7 @@ const bundle = await build({
   entryPoints: [join(here, '../src/index.js')], bundle: true, format: 'iife', globalName: 'ChelateVision',
   minify: true, write: false, target: 'es2020', charset: 'ascii',
 });
-const lib = bundle.outputFiles[0].text + '\nconst { LabelOCR, MODEL_FILES, extractLabelFields, matchCatalog } = ChelateVision;';
+const lib = bundle.outputFiles[0].text + '\nconst { LabelOCR, MODEL_FILES, extractLabelFields, matchCatalog, readLabel } = ChelateVision;';
 
 const TITLES = {
   merck_acetone: 'Ацетон, Merck EMSURE', merck_ammonia: 'Аммиак, Merck EMPLURA', merck_anthracene: 'Антрацен, Merck',

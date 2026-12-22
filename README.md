@@ -15,12 +15,12 @@ photo ─► text detection (DBNet) ─► text lines (CRNN/SVTR + CTC) ─► f
 
 1. **OCR**: PaddleOCR PP-OCRv3 models (Apache-2.0) in ONNX, run by onnxruntime-web (wasm). About 14 MB of models plus 11 MB of runtime, cached by the browser after the first load.
 2. **Fields** (`web/src/fields.js`): no ML, plain rules that know the label conventions:
-   - article formats: Merck `1.NNNNN.NNNN`, Sigma/Macklin `CAT-SIZE` (`244023-100G`, `C805172-500g`), VWR `NNNNN.NNN`;
+   - article formats: Merck `1.NNNNN.NNNN`, Sigma/Macklin `CAT-SIZE` (`244023-100G`, `C805172-500g`), VWR `NNNNN.NNN`; Alfa Aesar, Acros, Fisher, Carl Roth, TCI, CDH and Sigma without a pack size only when the brand is known or after `Cat. No.`/`Product code` (medium/low confidence; rules written from the format, **not yet checked on real photos**);
    - batch: the value after `Lot`/`Batch`/`Charge`, or the box next to the keyword, or the Merck pattern `K47917114 622` (batch + 3-digit tail; the tail is not in the Data Matrix);
    - CAS: checksum-validated; OCR confusions (`A`→`4`, `O`→`0`…) repaired only when the checksum then passes;
    - expiry: `Exp`, `Use by`, `guaranteed until`, `Retest`… in `03.2016`, `SEP/22`, `2027-05-31` and similar forms.
    - Every field carries a confidence (`high`/`medium`/`low`) and the index of the OCR line it came from, so a UI can show the photo crop next to the value.
-3. **Catalog match** (`web/src/match.js`): the host app passes its reagents (`{id, name, synonyms, cas, articles}`); exact article and CAS are strong keys, names are fuzzy (cut-off names and `(ill)` for `(III)` handled).
+3. **Catalog match** (`web/src/match.js`): the host app passes its reagents (`{id, name, synonyms, cas, articles}`); article and CAS are strong keys (another pack of the same catalog number also matches), names are fuzzy (cut-off names and `(ill)` for `(III)` handled) but never across contradicting locants, isomer prefixes, oxidation states, hydrates or word parts (`1,2-`/`1,4-`, `sulfite`/`sulfate`). A CAS that contradicts the label pushes the entry down and is listed in `conflicts`; `ambiguous` marks a name-only match with an equally good neighbour.
 
 Terminology follows Chelate: **lot** = article number with pack, **batch** = manufacturer batch number (which most labels print under the word "Lot").
 
@@ -40,6 +40,19 @@ Two photo sets. Set A: six photos (Merck ×3, Sigma, VWR, Macklin), `fixtures/la
 Blind misses on set B were rule gaps, not OCR errors: Sigma repack labels print the batch as `Source MKCC2998` (keyword not known), often lose the `SIGMA-ALDRICH` line, and wrap long names over two lines. After the fixes set B is no longer independent either; the next unseen set will tell. The three set-B photos that duplicated set A at higher resolution (2160×3840) gave the same results and are not counted.
 
 Speed in headless Chromium (wasm, 1 thread, server CPU): 2–7 s per photo, mostly recognition of the many small lines. A phone will be slower; measure on the real device with the demo.
+
+### Distorted copies of set A
+
+The six photos turned, tilted, blurred, darkened or halved in size (8 variants, 48 images; synthetic, so this measures robustness, not accuracy on new labels):
+
+| field | before | now |
+|---|---|---|
+| article | 44/48 | 48/48 |
+| batch | 47/48 | 48/48 |
+| CAS | 20/32 | 24/32 |
+| name in top 3 | 45/48 | 47/48 |
+
+Sideways and upside-down photos are turned upright and detected again. If the article or batch is missing, `readLabel` reads the photo a second time with a finer detector (about doubles the time for that photo). The remaining CAS misses are small print on tilted, blurred or half-size photos.
 
 ## Layout
 
@@ -65,7 +78,7 @@ const ocr = await LabelOCR.create({ ort, load: (f) => fetch('/models/' + f).then
 const imageData = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
 const { fields, lines } = await readLabel(ocr, imageData);
 // fields.article.value  -> "1.00014.2500"   fields.batch.value -> "K47917114"   fields.cas.value -> "67-64-1"
-const candidates = matchCatalog(fields, reagents);    // [{ id, score, reasons }]
+const candidates = matchCatalog(fields, reagents);    // [{ id, score, reasons, conflicts, ambiguous }]
 ```
 
 Photos taken with `<input type="file" accept="image/*" capture="environment">` work over plain HTTP; live camera (`getUserMedia`) needs HTTPS. Multi-threaded wasm needs cross-origin isolation (`COOP: same-origin`, `COEP: require-corp` headers); without them it runs on one thread.

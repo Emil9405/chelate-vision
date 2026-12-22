@@ -146,7 +146,7 @@ const FIELD_ROWS = [
   ['expiry', 'Срок'], ['pack', 'Фасовка'], ['pcode', 'PCode'], ['grade', 'Квалиф.'], ['purity', 'Чистота'], ['formula', 'Формула'], ['mw', 'M, г/моль'],
 ];
 const CONF = { high: 'уверенно', medium: 'проверь', low: 'сомнительно' };
-const BRAND = { merck: 'Merck', sigma: 'Sigma-Aldrich', vwr: 'VWR', macklin: 'Macklin', thermo: 'Thermo Fisher', tci: 'TCI', honeywell: 'Honeywell', carlroth: 'Carl Roth', panreac: 'PanReac' };
+const BRAND = { merck: 'Merck', sigma: 'Sigma-Aldrich', vwr: 'VWR', macklin: 'Macklin', thermo: 'Thermo Fisher', alfa: 'Alfa Aesar', acros: 'Acros', cdh: 'CDH', tci: 'TCI', honeywell: 'Honeywell', carlroth: 'Carl Roth', panreac: 'PanReac' };
 const CATALOG = [
   { id: 'R-014', name: 'Acetone', cas: '67-64-1', articles: ['1.00014.2500', '1.00014.1000'] },
   { id: 'R-022', name: 'Ammonia solution 32%', synonyms: ['Ammonium hydroxide'], cas: '1336-21-6', articles: ['1.05426.1000'] },
@@ -224,8 +224,19 @@ function fieldValue(key, f) {
   if (key === 'cas' && x.invalid) return { ...x, value: x.raw, confidence: 'low', note: 'Не сходится контрольная цифра CAS — проверьте по фото.' };
   if (key === 'cas' && x.repaired) return { ...x, note: `Прочитано «${x.raw}», исправлено по контрольной цифре.` };
   if (key === 'article' && x.format === 'merck') return { ...x, note: `Каталожный ${x.catalog}, код фасовки ${x.pack_code}` };
+  if (key === 'article' && x.confidence === 'low') return { ...x, note: 'Формат не подтверждён, сверьте с фото.' };
+  if (key === 'expiry' && x.two_digit_year) return { ...x, note: 'Год напечатан двумя цифрами, проверьте порядок день/месяц/год.' };
   if (key === 'expiry' && x.kind === 'retest') return { ...x, note: 'Дата повторного контроля (retest)' };
   return x;
+}
+
+// the photo turned counter-clockwise, for upright crops of a sideways shot
+function turned(src, deg) {
+  const c = document.createElement('canvas');
+  c.width = deg === 180 ? src.width : src.height; c.height = deg === 180 ? src.height : src.width;
+  const g = c.getContext('2d');
+  g.translate(c.width / 2, c.height / 2); g.rotate(-deg * Math.PI / 180); g.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
 }
 
 function drawCrop(canvas, src, box) {
@@ -238,7 +249,7 @@ function drawCrop(canvas, src, box) {
 }
 
 function render() {
-  const { canvas: src, lines, fields, timings, stored } = current;
+  const { canvas: src, lines, fields, timings, stored, upright } = current;
   document.body.dataset.runs = String(Number(document.body.dataset.runs || 0) + 1);
   const view = $('view');
   const k = Math.min(1, 1400 / Math.max(src.width, src.height));
@@ -277,7 +288,7 @@ function render() {
     }
     if (v?.note) { const n = document.createElement('div'); n.className = 'note'; n.textContent = v.note; row.append(n); }
     if (v?.line != null && lines[v.line] && ['article', 'batch', 'cas', 'expiry', 'name'].includes(key)) {
-      const c = document.createElement('canvas'); c.className = 'crop'; c.setAttribute('aria-label', 'Фрагмент фото'); drawCrop(c, src, lines[v.line].box); row.append(c);
+      const c = document.createElement('canvas'); c.className = 'crop'; c.setAttribute('aria-label', 'Фрагмент фото'); drawCrop(c, upright || src, lines[v.line].uprightBox || lines[v.line].box); row.append(c);
     }
     box.append(row);
   }
@@ -289,7 +300,7 @@ function render() {
     const d = document.createElement('div'); d.className = 'match';
     const n = document.createElement('div'); const b = document.createElement('b'); b.textContent = r.entry.name; n.append(b, ` · ${r.entry.cas}`);
     const s = document.createElement('span'); s.className = 's'; s.textContent = (r.score * 100).toFixed(0) + '%';
-    const why = document.createElement('div'); why.className = 'why'; why.textContent = `${r.id} · совпало: ${r.reasons.join(', ')}`;
+    const why = document.createElement('div'); why.className = 'why'; why.textContent = `${r.id} · совпало: ${r.reasons.join(', ')}` + (r.conflicts.length ? ' · CAS не совпадает!' : '') + (r.ambiguous ? ' · есть похожие, выберите вручную' : '');
     d.append(n, s, why); mm.append(d);
   }
 
@@ -314,8 +325,8 @@ async function process(src, name) {
   await new Promise((r) => setTimeout(r, 30));
   try {
     const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
-    const { lines, timings } = await ocr.recognize(img);
-    current = { name, canvas, lines, timings, fields: extractLabelFields(lines) };
+    const { fields, lines, rotation, timings } = await readLabel(ocr, img);
+    current = { name, canvas, lines, timings, fields, upright: rotation ? turned(canvas, rotation) : null };
     render();
   } catch (e) {
     setStatus('Ошибка распознавания: ' + e.message, 'error');

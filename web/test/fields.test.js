@@ -150,3 +150,50 @@ test('name candidates prefer large repeated lines, skip grades and addresses', (
   assert.ok(!r.names.some((n) => /EMSURE|Made in/.test(n.value)));
   assert.match(r.grade.value, /EMSURE/);
 });
+
+test('invalid CAS does not hide a valid one', () => {
+  assert.equal(extractLabelFields(L('CAS-No: 67-64-7', 'Acetone 67-64-1')).cas.value, '67-64-1');
+});
+
+test('batch: double keyword, expiry on the same line', () => {
+  const batch = (...t) => extractLabelFields(L(...t)).batch?.value;
+  assert.equal(batch('Lot/Batch No.: 21C054017'), '21C054017');
+  assert.equal(batch('Batch No. / Lot No.: AB12345'), 'AB12345');
+  assert.equal(batch('LOT SLBC8318V EXP 2026-05-31'), 'SLBC8318V');
+});
+
+test('expiry: two-digit years after the keyword only, no match inside words', () => {
+  const exp = (t) => extractLabelFields(L(t)).expiry;
+  assert.deepEqual([exp('Exp: 08/25').value, exp('Exp: 08/25').confidence], ['2025-08', 'medium']);
+  assert.deepEqual([exp('EXP 31.08.25').value, exp('EXP 31.08.25').confidence], ['2025-08-31', 'low']);
+  assert.equal(exp('Exp: 05/31/2027').value, '2027-05-31');
+  assert.equal(exp('Exposure limit 12.2020'), null);
+  assert.equal(exp('08/25'), null);
+});
+
+test('article formats that need the brand or a keyword', () => {
+  for (const [lines, want] of [
+    [['Alfa Aesar', 'A10739', 'Lot: 10191234'], 'A10739'],
+    [['Thermo Scientific', 'L13255.22', 'Lot: 10191234'], 'L13255.22'],
+    [['ACROS ORGANICS', 'Code: 124230010', 'Lot: A0345678'], '124230010'],
+    [['Carl Roth', 'Art.-Nr. 3957.1', 'Charge: 123456789'], '3957.1'],
+    [['Central Drug House', 'Product Code: 027650', 'Batch No: 010115'], '027650'],
+    [['SIGMA', '34860-4X2.5L-R'], '34860-4X2.5L-R'],
+    [['Merck KGaA', '1.0O014.2500'], '1.00014.2500'],
+    [['S7651809 924', '8201090250'], '8.20109.0250'],
+  ]) assert.equal(extractLabelFields(L(...lines)).article?.value, want);
+  // bare "Lot" value and plain numbers are not articles
+  assert.equal(extractLabelFields(L('Alfa Aesar', 'Lot', 'A1073')).article, null);
+  assert.equal(extractLabelFields(L('A10739')).article, null);
+});
+
+test('sideways photo: layout rules use the upright boxes, line indexes stay the caller\'s', () => {
+  const lines = [
+    { text: ' ', box: box(0, 0, 1, 1) },
+    { text: '11C230505', box: box(0, 900, 40, 200), uprightBox: box(530, 1470, 260, 55) },
+    { text: '99100', box: box(0, 700, 40, 90), uprightBox: box(150, 900, 140, 40) },
+    { text: 'Batch :', box: box(0, 300, 40, 90), uprightBox: box(380, 1480, 100, 40) },
+  ];
+  const r = extractLabelFields(lines);
+  assert.deepEqual([r.batch.value, r.batch.line], ['11C230505', 1]);
+});
