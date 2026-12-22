@@ -1,6 +1,6 @@
 # Chelate Vision
 
-On-device recognition for the chemistry lab, built to plug into [Chelate LIMS](https://github.com/Emil9405/Chelate) later and useful on its own before that.
+On-device recognition for the chemistry lab, used by [Chelate LIMS](https://github.com/Emil9405/Chelate) as a demo when receiving goods, and usable on its own.
 
 - **Reagent labels** (working): photo of a bottle → article with pack (`1.05426.1000`), batch, CAS, expiry, brand, name candidates. Runs in the phone's browser; photos never leave the device.
 - **Glassware** (planned): type and volume, counting on a shelf photo, chip/crack flagging. See [docs/glassware.md](docs/glassware.md) for the plan and how to collect photos.
@@ -116,6 +116,12 @@ Reference OCR in Python (for comparison and, later, data tooling):
 pip install -r python/requirements.txt
 PYTHONPATH=python python -m chelate_vision.ocr_ref fixtures/labels/*.jpg --out build/ref --side 960
 ```
+
+## In Chelate
+
+Chelate keeps a copy of `web/src` and `models` in `lims-frontend/src/vendor/chelate-vision`. Change things here, run the tests, then copy both folders and note the commit in the README there. Chelate runs the library in a web worker and shows every value for checking; it looks the reagent up on its own server and does not use `matchCatalog`.
+
+With webpack or Create React App, serve `ort-wasm-simd-threaded.mjs` from a folder the build does not process (Babel breaks it) and set `ort.env.wasm.wasmPaths = { mjs, wasm }`.
 
 ## Licence
 
