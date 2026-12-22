@@ -304,7 +304,7 @@ function findBatch(lines, brand, exclude) {
   // the leading "I" of a Merck batch read as "1": "155090837 038"
   if (isMerck) for (let i = 0; i < lines.length; i++) {
     const m = /^(?:LOT\s*[:#]?\s*)?(1\d{8})\s?(\d{3})$/i.exec(nfkc(lines[i].text).trim());
-    if (m) return { value: 'I' + m[1].slice(1), suffix: m[2], raw: m[0], repaired: true, confidence: 'low', line: i, source: 'merck-pattern' };
+    if (m) return { value: 'I' + m[1].slice(1), suffix: m[2], raw: m[0], repaired: true, confidence: 'medium', line: i, source: 'merck-pattern' };
   }
   // 3) keyword alone ("Batch :", "Lot") -> neighbouring box
   for (let i = 0; i < lines.length; i++) {

@@ -213,5 +213,5 @@ test('caption and value columns on a tilted label: same row wins, pack size is n
 test('glued and misread: ACROSORGANICS, Merck batch with I read as 1', () => {
   assert.equal(extractLabelFields(L('ACROSORGANICS', '220910188', 'Lot:A0432823')).article.value, '220910188');
   const b = extractLabelFields(L('Merck', '1.60100.0100', '155090837038')).batch;
-  assert.deepEqual([b.value, b.suffix, b.confidence], ['I55090837', '038', 'low']);
+  assert.deepEqual([b.value, b.suffix, b.confidence], ['I55090837', '038', 'medium']);
 });
